@@ -256,8 +256,10 @@ export class PlayLog {
       const need = m.steps.filter((s) => !/^(down|up)(forward|back)$/.test(s));      // 斜めは「下＋前」の同時押しなので、方向の並びからは外す
       if (need.length < 2) continue;
       let k = 0;
+      const last = p.seq[p.seq.length - 1].a;
       for (const fac of [1, -1]) {
         const req = need.map((s) => (s === 'forward' ? (fac >= 0 ? 'right' : 'left') : s === 'back' ? (fac >= 0 ? 'left' : 'right') : s));
+        if (p.tk && p.res && req[req.length - 1] !== last) continue;      // 2026-11-29（Sol の監査）：操作B の 1 段の入れ方で技が出たときは、最後に入れた方向で終わるコマンドだけを「入れ損ね」と見る（↓→↑ の ↗＋攻撃の頭突きを、途中の ↓→ から踏みつけの失敗にしない）
         let i = 0;
         for (const h of p.seq) if (i < req.length && h.a === req[i]) i++;
         if (i > k) k = i;
