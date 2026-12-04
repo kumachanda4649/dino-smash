@@ -25,6 +25,13 @@
 export const BUTTONS = ['attack', 'jump', 'special'];
 /** 2026-12-04：固定更新の間に押して離した短い方向も履歴に入れる。false で旧（検査の陰性対照）。 */
 export const SHORT_DIR_FIX = { on: true };
+/**
+ * 2026-12-05（Nao「順に入れたときだけ」）：コマンド（方向 2 つ以上）は、方向を順に入れたときだけ成立させる。
+ *   ①最初の方向は、最後の方向より前に押し始めていること（↘ を一度に押して攻撃＝↓・↘・→ が同時に始まる、では衝撃波・踏みつけにしない）
+ *   ②同じ押している区間を 2 つの段に使わない（→ を押したまま ← を足して攻撃、で前後前の 1 つ目と 3 つ目に同じ → を使わない）
+ *   最初の方向を押したままの入力（'down*,up+jump'＝大ジャンプ）には掛けない。false で旧（検査の陰性対照）。
+ */
+export const STRICT_ORDER = { on: true };
 const ABS_DIRS = ['up', 'down', 'left', 'right'];
 // 斜め：2つの方向が同時に押されている間だけ続く「仮想の方向」。↓↘→（波動拳）の ↘ に使う。
 //   'downforward>0.04'  … ↓と前が 0.04 秒以上いっしょに押された（短い押し間違いのかぶりは斜めとみなさない）
@@ -207,6 +214,7 @@ export class CommandReader {
         for (let k = this.segs.length - 1; k >= 0; k--) {
           const s = this.segs[k];
           if (s.ch !== ch) continue;
+          if (STRICT_ORDER.on && segs.includes(s)) continue;      // ②同じ区間を 2 つの段に使わない
           if (i === n - 1) {
             if (T === null) {   // 方向だけの入力：押した瞬間が成立の時刻
               if (s.used || this.now - s.start > cfg.bufferTime) continue;
@@ -241,6 +249,7 @@ export class CommandReader {
       //   2026-11-14：ボタンのある行は、最後の方向を押したままでも、ボタンまでが窓の内側であること（前は最後の方向の押し始めまでしか測らず、→ を押したまま約 3 秒（記録が消えるまで）Z が必殺に化けた）
       const last = cfg.seqToButton && T !== null && parsed.btns.length ? Math.max(segs[n - 1].start, T) : segs[n - 1].start;
       if (n > 1 && !holdingFirst && last - segs[0].start > cfg.seqWindow + holdSum + 1e-6) return null;
+      if (n > 1 && !holdingFirst && STRICT_ORDER.on && !(segs[n - 1].start > segs[0].start)) return null;      // ①最初の方向は最後の方向より前に押し始める（一度に押した斜めをコマンドにしない）
       //   2026-11-15（決め7）：最後の方向を押してからボタンまで（lastToButton）。方向を押したまま数秒たってからのボタンをコマンドにしない
       if (n > 1 && !holdingFirst && cfg.lastToButton != null && T !== null && parsed.btns.length && T - segs[n - 1].start > cfg.lastToButton + parsed.steps[n - 1].hold + 1e-6) return null;
     }
