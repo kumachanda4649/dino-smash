@@ -15,6 +15,8 @@ export const CONFIRM_A_FIX = { on: true, gap: 0.35 };
 export const POLL_REALTIME_FIX = { on: true };
 /** 2026-11-15：スマホ向けのバーチャルコントローラー。on:false で、画面から来る入力を読まない（検査の陰性対照）。表示の出し方は src/touchpad.js（?touch=1 で出す／?touch=0 で出さない） */
 export const TOUCH_PAD = { on: true };
+/** 2026-12-04（Sol の監査）：入力の取りこぼし・化けの直し（窓から外れたときの押下の印・Enter 2 つ・タッチの続けてのタップ・Start の決定・Back を離したとき・パッドをつないだときの押下）。false で旧（検査の陰性対照）。 */
+export const INPUT_FIX = { on: true };
 const nowSec =() => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) / 1000;
 
 /** F キーで全画面の切り替え（ブラウザの F11 でもよい）。 */
@@ -106,6 +108,7 @@ export function readPads(pads, prevStick, out, bases = null) {
 export class Input {
   constructor(target) {
     this.keyHeld = {};
+    this.keyCodes = {};      // 動作ごとに、押しているキー（e.code）の集まり
     this.keyEdge = {};
     this.padHeld = {};
     this.padPrev = {};
@@ -124,15 +127,20 @@ export class Input {
         e.preventDefault();
         if (!e.repeat && !this.keyHeld[a]) this.keyEdge[a] = true;
         this.keyHeld[a] = true;
+        (this.keyCodes[a] || (this.keyCodes[a] = new Set())).add(e.code);
         this.anyEdge = true;
       });
       target.addEventListener('keyup', (e) => {
         const a = KEYS[e.code];
         if (!a) return;
         e.preventDefault();
-        this.keyHeld[a] = false;
+        // 2026-12-04（Sol の監査）：同じ動作のキーが 2 つ（Enter とテンキーの Enter）押されているときは、両方離すまで押している
+        const set = this.keyCodes[a];
+        if (set) set.delete(e.code);
+        if (!set || !set.size || !INPUT_FIX.on) this.keyHeld[a] = false;
       });
-      target.addEventListener('blur', () => { this.keyHeld = {}; });
+      // 2026-12-04（Sol の監査）：窓から外れたときは、押した瞬間の印（キー・タッチ）も捨てる（前は Esc を押してすぐ外れると、戻ったときの最初のコマでポーズの切り替えが走った）
+      target.addEventListener('blur', () => { this.keyHeld = {}; this.keyCodes = {}; if (INPUT_FIX.on) { this.keyEdge = {}; this.touchLatch = null; } });
     }
   }
 
@@ -147,6 +155,7 @@ export class Input {
     this._pollPadRaw();
     const live = TOUCH_PAD.on ? this.touchHeld : null, latch = TOUCH_PAD.on ? this.touchLatch : null;
     this.touchLatch = null;
+    this.touchNew = latch || null;      // この poll までに新しく押された（指を置いた）動作。前の poll でも押していても、新しい押下として数える
     this.touchActive = false;
     if (!live && !latch) return;
     const has = (a) => !!((live && live[a]) || (latch && latch[a]));
@@ -171,6 +180,7 @@ export class Input {
     this.padChange = was === this.padConnected ? null : (this.padConnected ? 'on' : 'off');
     this.padHeld = {};
     this.padAHeld = false; this.padStartHeld = false;
+    this.padBackHeld = pads.some((p) => p.mapping === 'standard' && p.buttons && p.buttons[8] && p.buttons[8].pressed);
     // 2026-11-15：休止の位置がずれた軸を覚える入れ物（外したパッドの分は捨てる）。前はハンドル・ペダルなどをつなぐと、休止の軸 -1 が ← ↑ の押しっぱなしになった
     if (!this.padBases) this.padBases = {};
     for (const k of Object.keys(this.padBases)) if (!pads.some((p) => padKey(p) === k)) delete this.padBases[k];
@@ -198,20 +208,29 @@ export class Input {
     this.edge = {};
     this.heldNow = {};
     // 2026-11-15：A を離してからの経過（aIdle）。A の押した瞬間に、その直前の離していた長さ（aGap）を残す
-    const aEdge = this.padAHeld && !this.aPrev;
+    const fix = INPUT_FIX.on, tn = fix ? this.touchNew : null;
+    // （パッドを初めて見たコマの押下は、そのまま押下にする：Chrome はボタンを押すまでパッドを見せないので、消すと手に取って最初の押下が効かない）
+    const justConnected = false;
+    // Back を離したコマ：Back の間は別の役（消音・タイトル）だったボタンを、離したとたんの攻撃・ジャンプにしない
+    const backReleased = fix && this.backPrev && !this.padBackHeld;
+    this.backPrev = this.padBackHeld;
+    const quiet = justConnected || backReleased;
+    const aEdge = (this.padAHeld && !this.aPrev && !quiet) || !!(tn && tn.attack);
     this.aGap = aEdge ? (this.aIdle ?? 99) : 0;
     this.aIdle = this.padAHeld ? 0 : (this.aIdle ?? 99) + dt;
     this.aPrev = this.padAHeld;
-    const startEdge = this.padStartHeld && !this.startPrev;
+    const startEdge = (this.padStartHeld && !this.startPrev && !quiet) || !!(tn && tn.pause);
     this.startPrev = this.padStartHeld;
     this.aEdge = aEdge;
     for (const a of ACTIONS) {
       const padOn = !!this.padHeld[a];
-      const padEdge = padOn && !this.padPrev[a];
+      const padEdge = padOn && ((!this.padPrev[a] && !quiet) || !!(tn && (tn[a] || (a === 'confirm' && (tn.attack || tn.pause)))));      // タッチで新しく置いた指は、前のコマでも押していても新しい押下（続けてのタップ）
       this.heldNow[a] = !!this.keyHeld[a] || padOn;
       this.edge[a] = !!this.keyEdge[a] || padEdge;
       if (padEdge) this.anyEdge = true;
     }
+    // Start は「ポーズ」と「決定」を兼ねる。A を押したまま Start を押すと決定（confirm）は押しっぱなしのままで立たず、オプションが「戻る」と取った→ Start の押下で決定も立てる
+    if (fix && startEdge) this.edge.confirm = true;
     // 「決める」意志のある決定：Enter・Start はすぐ、A は押し直し（離してから gap 秒以上）だけ。つまみを切ると edge.confirm のまま
     this.deliberateConfirm = !CONFIRM_A_FIX.on ? this.edge.confirm
       : !!(this.keyEdge.confirm || startEdge || (aEdge && this.aGap >= CONFIRM_A_FIX.gap));

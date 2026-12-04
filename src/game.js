@@ -16,6 +16,8 @@ export const TOAST_FIX = { on: true };
 export const TRANS_FIX = { on: true };
 /** 2026-11-15：タイトルへ戻るときにポーズ・オプションの印を戻す／面の頭で押しっぱなしのボタンを新しい押下にしない。on=false で直す前（検査の陰性対照） */
 export const TITLE_FIX = { on: true };
+/** 2026-12-04：固定更新が走らない描画フレームの押下を、次の固定更新へ持ち越す。false で旧＝捨てる（検査の陰性対照）。 */
+export const EDGE_CARRY = { on: true };
 import { easeInOut, clamp } from './util.js';
 import { DIFFICULTY_ORDER, DEFAULT_DIFFICULTY } from './difficulty.js';
 import { setNumScale } from './bignum.js';
@@ -220,7 +222,8 @@ export class Game {
     const pr = this.params.get('practice');         // 練習場：?practice=Triceratops,Allosaurus&gauge=100&hp=600（技の練習・動画撮影用）
     if (pr) {
       const types = pr.split(',').filter((t) => Object.prototype.hasOwnProperty.call(DINOS, t));      // 2026-11-15：'constructor' などの名前を通さない（前は読み込みで落ちて NOW LOADING のまま）
-      await Promise.all(types.map((t) => this.assets.ensureDino(t)));
+      try { await Promise.all(types.map((t) => this.assets.ensureDino(t))); } catch (e) { this.loadFailed(); return; }      // 2026-12-04（Sol の監査）：練習相手の素材が読めないと NOW LOADING のまま戻れなかった
+      if (TITLE_FIX.on && this.world.reader) this.world.reader.resume(this.input.heldNow);      // 2026-12-04：練習相手を読んでいる間に押した攻撃を、始まった直後の新しい攻撃にしない
       this.world.startPractice(types, Number(this.params.get('gauge')) || 0, Number(this.params.get('hp')) || 0, Number(this.params.get('hpr')) || 1);   // hpr＝敵の体力の割合（0〜1。体力が減ってから出す技の撮影用）
     }
     const sw = Number(this.params.get('skipwaves')) || 0;      // 開発用：?skipwaves=N＝最初の N 個の波を飛ばして始める（高台の波の撮影用。遊びの経路には使わない）
@@ -228,6 +231,7 @@ export class Game {
     this.hud.hpLag = this.world.player.hp;
     this.hud.scoreShown = 0;
     this.state = 'play';
+    this.acc = 0; this.edgeCarry = null;      // 2026-12-04（Sol の監査）：前の遊びの固定更新の端数・持ち越しの押下を残さない（面送りは前から 0）
     this.afterStageStart();
   }
 
@@ -346,6 +350,7 @@ export class Game {
   backToPlay() {
     this.state = this.prevState === 'transition' && (this.trans || !TITLE_FIX.on) ? 'transition' : 'play';      // 2026-11-15：面送りが無いのに面送りへは戻さない（updateTransition が trans を読んで落ちる）
     if (this.world && this.world.reader) this.world.reader.resume(this.input.heldNow);
+    this.edgeCarry = null;      // 2026-12-04：戻すのに使った押下を、持ち越しから技に渡さない
   }
 
   updatePause(dt, edge) {
@@ -497,19 +502,25 @@ export class Game {
 
   updatePlay(dtReal, edge) {
     const w = this.world;
-    if (edge.pause && w.phase !== 'gameover') { this.drainEvents(); this.audio.se('cancel'); this.setState('pause'); return; }      // 2026-11-14：面の開始の曲・バナーを、ポーズの前に出しておく（最初のコマでポーズすると、再開までタイトルの曲が鳴り続けた）
+    if (edge.pause && w.phase !== 'gameover') { this.edgeCarry = null; this.drainEvents(); this.audio.se('cancel'); this.setState('pause'); return; }      // 2026-11-14：面の開始の曲・バナーを、ポーズの前に出しておく（最初のコマでポーズすると、再開までタイトルの曲が鳴り続けた）
     this.acc += dtReal * w.timeScale;
     let n = 0, first = true;
+    // 2026-12-04（Sol の監査）：固定更新が 1 回も走らない描画フレーム（描画が 60 回/秒より速い画面）の押下は、次に走る固定更新へ持ち越す。
+    //   前はその押下を捨てたので、そのフレームの間に押して離した短い押下（攻撃・タッチのタップ）が消えた
+    const carry = this.edgeCarry; this.edgeCarry = null;
     while (this.acc >= STEP && n < 5) {
-      w.update(STEP, this.input.snapshot(first));
+      const snap = this.input.snapshot(first);
+      if (first && carry) for (const a in carry) if (carry[a]) snap.pressed[a] = true;
+      w.update(STEP, snap);
       first = false;
       this.acc -= STEP; n++;
     }
+    if (n === 0 && EDGE_CARRY.on) { const c = carry || {}; for (const a in edge) if (edge[a]) c[a] = true; this.edgeCarry = c; }
     if (n >= 5) this.acc = 0;
     this.drainEvents();
     if (w.phase === 'gameover') {
       // 2026-11-15：Nao「A やられる前から押していた A は数えない（離して押し直したら決まる）」。A の連打では決めず、Enter・Start はすぐ決まる（input.js の CONFIRM_A_FIX）
-      if (this.input.deliberateConfirm && w.phaseT > 0.6) { this.audio.se('decide'); w.continueHere(); w.reader.resume(this.input.heldNow); this.banners = []; this.hud.hpLag = w.player.hp; this.drainEvents(); }      // 2026-11-14：つづけるに使った A を、復活の直後の噛みつきにしない
+      if (this.input.deliberateConfirm && w.phaseT > 0.6) { this.audio.se('decide'); w.continueHere(); w.reader.resume(this.input.heldNow); this.edgeCarry = null; this.banners = []; this.hud.hpLag = w.player.hp; this.drainEvents(); }      // 2026-11-14：つづけるに使った A を、復活の直後の噛みつきにしない
       else if ((edge.pause || edge.title) && w.phaseT > 0.6) { this.toTitle('gameover-quit'); }
     }
     if (w.exitRequested) this.beginTransition();
@@ -573,7 +584,7 @@ export class Game {
       if (TITLE_FIX.on && w.reader) w.reader.resume(this.input.heldNow);
       this.trans = null;
       this.state = 'play';
-      this.acc = 0;
+      this.acc = 0; this.edgeCarry = null;      // 2026-12-04：前の面の最後のコマから持ち越した押下を、次の面の頭に出さない
       this.drainEvents();
       this.afterStageStart();
     }

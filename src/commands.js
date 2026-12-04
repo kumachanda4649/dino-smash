@@ -23,6 +23,8 @@
 // ■ 先行入力: 押してから bufferTime 秒のあいだは、技が出せる状態になった時に使われる（ヒットストップ中の入力も拾う）。
 
 export const BUTTONS = ['attack', 'jump', 'special'];
+/** 2026-12-04：固定更新の間に押して離した短い方向も履歴に入れる。false で旧（検査の陰性対照）。 */
+export const SHORT_DIR_FIX = { on: true };
 const ABS_DIRS = ['up', 'down', 'left', 'right'];
 // 斜め：2つの方向が同時に押されている間だけ続く「仮想の方向」。↓↘→（波動拳）の ↘ に使う。
 //   'downforward>0.04'  … ↓と前が 0.04 秒以上いっしょに押された（短い押し間違いのかぶりは斜めとみなさない）
@@ -130,6 +132,8 @@ export class CommandReader {
       const h = !!held[ch];
       if (h && !this.open[ch]) { const s = { ch, start: now, end: null, used: false }; this.segs.push(s); this.open[ch] = s; }
       else if (!h && this.open[ch]) { this.open[ch].end = now; this.open[ch] = null; }
+      // 2026-12-04（Sol の監査）：固定更新の間に押して離した短い方向（held に出ず pressed だけ）も、長さ 0 の区間として履歴に入れる（前は ↓ のタップが後の →＋攻撃につながらなかった）
+      else if (!h && !this.open[ch] && pressed[ch] && SHORT_DIR_FIX.on) this.segs.push({ ch, start: now, end: now, used: false });
     }
     for (const [ch, [a, b]] of Object.entries(DIAG_CH)) {
       const h = !!held[a] && !!held[b];
