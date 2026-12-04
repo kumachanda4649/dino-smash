@@ -32,6 +32,8 @@ export const SHORT_DIR_FIX = { on: true };
  *   最初の方向を押したままの入力（'down*,up+jump'＝大ジャンプ）には掛けない。false で旧（検査の陰性対照）。
  */
 export const STRICT_ORDER = { on: true };
+/** 2026-12-05（Nao「2件とも直す」）：操作B で体当たりボタンが方向より 1 コマ早くても、体当たり（CP50）にせず「方向＋体当たり」の技にする。off で前の動き。 */
+export const BTN_DIR_WAIT = { on: true };
 const ABS_DIRS = ['up', 'down', 'left', 'right'];
 // 斜め：2つの方向が同時に押されている間だけ続く「仮想の方向」。↓↘→（波動拳）の ↘ に使う。
 //   'downforward>0.04'  … ↓と前が 0.04 秒以上いっしょに押された（短い押し間違いのかぶりは斜めとみなさない）
@@ -285,6 +287,8 @@ export class CommandReader {
           const others = p2.btns.filter((b) => b.btn !== spec.btn);
           if (others.every((b) => !this.presses.some((e) => e.btn === b.btn && !e.used && this._age(e) <= this.cfg.bufferTime))) return null;
         }
+        // 2026-12-05（Nao「2件とも直す」）：操作B の「方向＋体当たり」。ボタンが方向より少し（dirTol 以内）早いとき、方向なしの行（体当たり CP50）にせず方向を待つ
+        if (BTN_DIR_WAIT.on && spec.btn === 'special' && !bp.steps.length && r2.tekken && p2.steps.length && p2.btns.length === 1 && p2.btns[0].btn === 'special' && ev && this.now - ev.t < this.cfg.dirTol) return null;
       }
     }
     for (const ev of best.m.events) ev.used = true;

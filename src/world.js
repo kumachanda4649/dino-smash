@@ -6,6 +6,8 @@ import { CommandReader, inputScore, parseInput } from './commands.js';
 import { TEKKEN_INPUT, tekkenOn } from './moves.js';      // 2026-11-18 試作：鉄拳型の入れ方
 /** 2026-11-20：操作B で、↓ を押してから ↘ へ回すまでがこの秒数以上あれば「A の衝撃波を回して入れた」とみなす（↓ と → のほぼ同時押しの ↘ は踏みつけ）。 */
 const TEKKEN_ROLL = 0.04;
+/** 2026-12-05（Nao「2件とも直す」）：操作B で ↓ から ↘ へ滑らせて攻撃したら踏みつけ（前は衝撃波）。off で前の動き（検査の陰性対照用）。 */
+export const TEKKEN_SLIDE_FIX = { on: true };
 import { zonesOfFrame, zoneInfo } from './weak.js';
 import { bodyRects, partRects, toWorld, cellsOverlap, boxToCells, bboxOf, ringBandCells, waveCells, ringRadius, diskCells, RING_LIVE_U, HIT_TUNE, pillarWidth } from './shape.js';
 import { ENEMY_DOWN, ENEMY_CRASH_STUN_CHANCE, PLAYER_SPECIAL_STUN, PLAYER_SPECIAL_STUN_CHANCE, PLAYER_WAVE_RANGE, PLAYER_ROAR_SCALE, ENEMY_ROAR_SCALE, WAVE_LOCK } from './moves.js';
@@ -1522,7 +1524,10 @@ export class World {
     if (cand.some((r) => r.tekken && r.id === 'stomp')) {
       const sw = cand.find((r) => !r.tekken && r.id === 'shockwave');
       const m = sw && this.reader._match(sw.parsed, p.facing);
-      if (m && m.segs.length >= 2 && m.segs[1].start - m.segs[0].start >= TEKKEN_ROLL) cand = cand.filter((r) => !(r.tekken && r.id === 'stomp'));
+      //   2026-12-05（Nao「2件とも直す」）：↓ から ↘ へ滑らせただけ（↘ と → が同じ瞬間に始まる＝→ まで回していない）は踏みつけ。衝撃波は ↘ を通って → まで回したときだけ
+      const n = m ? m.segs.length : 0;
+      const rolled = !TEKKEN_SLIDE_FIX.on || (n >= 3 && m.segs[n - 1].start > m.segs[n - 2].start);
+      if (m && n >= 2 && m.segs[1].start - m.segs[0].start >= TEKKEN_ROLL && rolled) cand = cand.filter((r) => !(r.tekken && r.id === 'stomp'));
     }
     // 2026-11-24 監査：→ を押したまま ↓↓＋攻撃（A の咆哮）も、↘ が開くので B の踏みつけに化けていた。
     //   A の「方向 2 段以上＋ボタン」の行（衝撃波は上の TEKKEN_ROLL で見る）が成り立っていれば、同じボタンで別の技になる B の行は捨てる
