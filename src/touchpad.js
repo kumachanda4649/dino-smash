@@ -1,4 +1,4 @@
-﻿// スマホ用のバーチャルコントローラー（2026-11-15）。画面の上に半透明で重ね、Input（src/input.js）へ「1 つの入力元」として渡す。
+// スマホ用のバーチャルコントローラー（2026-11-15）。画面の上に半透明で重ね、Input（src/input.js）へ「1 つの入力元」として渡す。
 //   左：十字キー（8 方向。指をすべらせると方向が変わる＝↓↘→ のコマンドが指で入る）
 //   右：A 攻撃（Z）・B ジャンプ（X）・X 体当たり（C）。複数の指を同時に（移動しながら攻撃）
 //   右上：Start（ポーズ・決定）／左上：全画面（できる機器だけ）
@@ -30,6 +30,19 @@ export const PAD_LAYOUT = {
  *             もう一度押した扱い。指を中心まで戻さなくても ↓↓・→→ が入る（ダッシュ・咆哮・急降下）。
  */
 export const PAD_FIX = { on: true, float: true, zoneW: 0.45, zoneH: 0.78, follow: 1.0, retap: true, pull: 0.5, push: 0.18 };
+
+/** 2026-12-05：指の位置にいちばん近いボタン（当たりの円に入っているもののうち、半径で割った距離が最小）。前は表の順で先に調べた A が勝ち、B の見えている縁の内側を押しても A になった（当たりを見た目より広くしてあるため 1〜2px 重なる）。PAD_FIX2.nearest=false で旧。 */
+export const PAD_FIX2 = { nearest: true, fsInside: true };
+export function pickButton(buttons, x, y, scale = PAD_LAYOUT.hitScale) {
+  let best = null, bd = Infinity;
+  for (const [k, b] of Object.entries(buttons)) {
+    const d = Math.hypot(x - b.cx, y - b.cy) / b.r;
+    if (d > scale) continue;
+    if (!PAD_FIX2.nearest) return k;
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+}
 
 const DIR8 = [['right'], ['right', 'down'], ['down'], ['left', 'down'], ['left'], ['left', 'up'], ['up'], ['right', 'up']];   // 画面の角度（右 0 度・下 90 度）順
 const ARROWS = { up: '▲', down: '▼', left: '◀', right: '▶' };
@@ -196,7 +209,7 @@ export class TouchPad {
     const up = (e) => {
       const rec = this.ptr.get(e.pointerId); if (!rec) return;
       this.ptr.delete(e.pointerId);
-      if (rec.zone === 'fs' && e.type === 'pointerup') { toggleFullscreen(); try { const o = w.screen && w.screen.orientation; if (o && o.lock) o.lock('landscape').catch(() => {}); } catch (_) { /* 固定できない機器もある */ } }
+      if (rec.zone === 'fs' && e.type === 'pointerup' && (!PAD_FIX2.fsInside || this._hit(e.clientX, e.clientY) === 'fs')) {      /* 2026-12-05：指をボタンの外へずらして離したら切り替えない */ toggleFullscreen(); try { const o = w.screen && w.screen.orientation; if (o && o.lock) o.lock('landscape').catch(() => {}); } catch (_) { /* 固定できない機器もある */ } }
       this._sync();
     };
     w.addEventListener('pointerup', up, true); w.addEventListener('pointercancel', up, true);
@@ -216,7 +229,7 @@ export class TouchPad {
     const inRect = (r, m = 0) => x >= r.x - m && x <= r.x + r.w + m && y >= r.y - m && y <= r.y + r.h + m;
     if (inRect(lay.start, 6)) return 'start';
     if (this.canFs && inRect(lay.fs, 6)) return 'fs';
-    for (const [k, b] of Object.entries(lay.buttons)) if (Math.hypot(x - b.cx, y - b.cy) <= b.r * s) return k;
+    const bk = pickButton(lay.buttons, x, y, s); if (bk) return bk;
     const dp = lay.dpad;
     if (Math.hypot(x - dp.cx, y - dp.cy) <= dp.r * 1.3) return 'dpad';
     if (PAD_FIX.on && PAD_FIX.float && x <= lay.w * PAD_FIX.zoneW && y >= lay.h * (1 - PAD_FIX.zoneH)) return 'dpadFloat';
@@ -253,8 +266,7 @@ export class TouchPad {
       rec.fx = dx; rec.fy = dy;
     } else if (rec.zone in lay.buttons) {
       // 指をすべらせて隣のボタンへ移れる（A から B へ）。どのボタンの上でもなければ離した扱い
-      let hit = null;
-      for (const [k, b] of Object.entries(lay.buttons)) if (Math.hypot(e.clientX - b.cx, e.clientY - b.cy) <= b.r * PAD_LAYOUT.hitScale) { hit = k; break; }
+      const hit = pickButton(lay.buttons, e.clientX, e.clientY);
       if (hit !== rec.zone) { if (hit) rec.zone = hit; else rec.off = true; }
       if (hit) rec.off = false;
     }
