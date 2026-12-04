@@ -38,6 +38,7 @@ export const DIVE_OVER = { on: true, feetGap: 0.02 };      // 版3.5：feetGap�
 // 版3.5：咆哮の円盤の大きさの補正。中心を体の真ん中から口（前へ約80px）に移したので、前への届きが伸びて後ろが縮む。左右の届きの平均が前の版（箱）と同じになるよう円を少し小さくする（実測：前の版 335・円盤 k=1 で平均 355）
 export const ROAR_DISK = { k: 0.88 };
 export const GRUNT_FIX = { on: true };      // 2026-11-14：足場の上の主人公を待つ間に雑魚の構えを解く（false で旧＝検査の陰性対照）
+export const BOSS_PENDING_FIX = { on: true };      // 2026-12-05：ボスを倒しても、まだ出ていないボス級がいれば波を打ち切らない（false で旧＝検査の陰性対照）
 export const BITE_NUM_FIX = { on: true };      // 2026-12-05：かじりの数字を実際に減った分にする（false で旧＝検査の陰性対照）
 export const BOSS_FIX = { on: true };      // 2026-11-14：怒りで切った技の速さ・くわえ中に力尽きたときのつかみ・CLEAR! 後の被弾の直し（false で旧＝検査の陰性対照）
 export const WEAK_ON = { on: true, scaled: false };      // 2026-11-02：部位別ダメージのつまみ（false で全部位 1 倍＝旧挙動。陰性対照・難易度の前後比べ用）。scaled＝接点からマスまでの上限を絵の倍率に合わせる（2026-11-14 の候補の直し）。
@@ -928,7 +929,7 @@ export class World {
   updateDirector(dt) {
     const dir = this.director, st = this.stage;
     // ボス戦：ボスを倒したら、まだ出ていない群れの波は打ち切る
-    if (st.boss && this.bossSpawned && !this.enemies.some((e) => isBossLike(e.d) && e.state !== 'dying' && !e.dead)) {
+    if (st.boss && this.bossSpawned && !this.enemies.some((e) => isBossLike(e.d) && e.state !== 'dying' && !e.dead) && !this.bossPending()) {      // 版5.5b：まだ出ていないボス級が波・出番待ちにいるときは打ち切らない（エディターの面でボスを 2 体続けて置くと、2 体目が出ないままクリアになった）
       dir.next = st.waves.length; dir.queue.length = 0;
     }
     if (this.purge) return;      // 版2.2：衝撃の輪の間は新しい敵を出さない
@@ -982,6 +983,13 @@ export class World {
     } else pr.wait = 0;
   }
 
+  /** 版5.5b：まだ出ていないボス級（出番待ちの列・これからの波）がいるか。BOSS_PENDING_FIX が false なら旧（いつも無し＝検査の陰性対照）。 */
+  bossPending() {
+    if (!BOSS_PENDING_FIX.on) return false;
+    const bl = (s) => { const d = DINOS[s && s.type]; return !!(d && isBossLike(d)); };
+    const dir = this.director, ws = this.stage.waves || [];
+    return dir.queue.some((q) => bl(q.spec)) || ws.slice(dir.next).some((w) => (w.enemies || []).some(bl));
+  }
   allWavesDone() {
     if (this.practice || this.purge) return false;
     return this.director.next >= this.stage.waves.length && this.director.queue.length === 0 && this.aliveCount() === 0;
@@ -3195,7 +3203,7 @@ export class World {
     if (!this.enemies.some((e) => e !== boss && !isBossLike(e.d) && !e.dead && e.state !== 'dying')) return;
     const x = boss.x, y = boss.y - boss.bh * 0.5;
     this.purge = { x, y, t: 0 };
-    if (this.stage.boss) { this.director.next = this.stage.waves.length; this.director.queue.length = 0; }
+    if (this.stage.boss && !this.bossPending()) { this.director.next = this.stage.waves.length; this.director.queue.length = 0; }
     // 輪は見た目と当たりで同じ大きさ（描画 'ring' の広がり方と同じ式で半径を決める）
     const R = BOSS_PURGE.ringMax, D = BOSS_PURGE.ringDur;
     this.ring(x, y, { r0: 30, r1: R, dur: D, color: '#ffffff', w: 16 });
