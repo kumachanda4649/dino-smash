@@ -117,6 +117,7 @@ export class PlayLog {
     if (this.active) this.end('restart');
     this._stash();
     this.reset();
+    this.count = 0; this.dropped = 0; this.cpuMs = 0;      // 2026-12-04（Sol の監査）：end 行の lines・dropped・cpuMs は「この遊びの分」。前は前の遊びの分が足されていた
     this.off = false;
     this.sid = newSid(); this.ts = stampOf();
     this.t0 = this.clock(); this.lastFlush = this.t0;
@@ -227,7 +228,8 @@ export class PlayLog {
     const info = this.moveInfo && this.moveInfo[d.id];
     for (let j = this.pend.length - 1; j >= 0; j--) {      // 2026-12-04（Sol の監査）：新しい押下から当てる（技を出せない間に押した古い押下に、後のコマンドの成功を付けない）
       const p = this.pend[j];
-      if (p.res || t - p.t > this.tune.cmdWait + 0.2) continue;
+      const held = this.btnHeld[p.btn] && t - p.t < 3;      // 2026-12-04（Sol の監査）：押し続けて（溜めて）から出た技は、押下から 0.65 秒を過ぎても、その押下に当てる（前は離したときに「何も出なかった」と残した）
+      if (p.res || (t - p.t > this.tune.cmdWait + 0.2 && !held)) continue;
       if (info && info.btns.length && !info.btns.includes(p.btn)) continue;
       if (info && !info.btns.length) continue;
       p.res = d.id; p.tk = !!d.tk; break;
@@ -358,22 +360,46 @@ export class PlayLog {
     Promise.resolve(this.send(o.sid, o.ts, seq, lines.join('\n') + '\n', false)).then(fin, () => fin('fail'));
   }
 
+  /** 保存してある送り残し（遊びごとの一覧）を読む。2026-12-04 より前の形（1 つの遊びのオブジェクト）も読む。 */
+  _readPending() {
+    try {
+      const raw = this.storage && this.storage.getItem(PENDING_KEY);
+      if (!raw) return [];
+      const v = JSON.parse(raw);
+      const list = Array.isArray(v) ? v : [v];
+      return list.filter((o) => o && typeof o.body === 'string' && o.body && o.sid && o.ts);
+    } catch (e) { return []; }
+  }
+
   _savePending(sid, ts, seq, body) {
     try {
       if (!this.storage) return;
       const max = this.tune.pendingMax;
-      // 2026-11-15：新しい行から 1 行ずつ、保存の形（JSON。" や改行はエスケープで長くなる）の長さを数えて足し、max に収まる所まで残す。
-      //   前は本文の文字数と JSON の長さを同じ尺度で削り、削りすぎて 6 回で打ち切った（約 26 万字の本文で 6 万字まで残せるのに 4500 字だけ）。1 行も入らないときは残さない（前は空の本文を残し、次の起動で送っていた）
-      const lines = body.split('\n');
-      if (lines.length && lines[lines.length - 1] === '') lines.pop();
-      let len = JSON.stringify({ sid, ts, seq, body: '' }).length, n = 0;
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const add = JSON.stringify(lines[i] + '\n').length - 2;
-        if (len + add > max) break;
-        len += add; n++;
+      // 2026-12-04（Sol の監査）：遊びごとの一覧で残す。前は 1 つの遊びだけを固定の場所に上書きしたので、2 つのタブで遊ぶと先に閉じた方が消え、
+      //   閉じるときに前の遊びの送り残しを足すこともできなかった。同じ遊びなら本文をつなぐ。全体が max を超えるときは古い行から捨てる。
+      const list = this._readPending();
+      const was = list.find((o) => o.sid === sid);
+      if (was) { was.body += body; was.seq = Math.max(was.seq || 0, seq || 0); } else list.push({ sid, ts, seq, body });
+      // 2026-11-15：新しい行から 1 行ずつ、保存の形（JSON。" や改行はエスケープで長くなる）の長さを数えて足し、max に収まる所まで残す。1 行も入らない遊びは残さない
+      let len = 2;
+      const keep = [];
+      for (let k = list.length - 1; k >= 0; k--) {
+        const o = list[k];
+        const lines = o.body.split('\n');
+        if (lines.length && lines[lines.length - 1] === '') lines.pop();
+        let l2 = len + JSON.stringify({ sid: o.sid, ts: o.ts, seq: o.seq, body: '' }).length + 1, n = 0;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const add = JSON.stringify(lines[i] + '\n').length - 2;
+          if (l2 + add > max) break;
+          l2 += add; n++;
+        }
+        if (!n) break;
+        keep.unshift({ sid: o.sid, ts: o.ts, seq: o.seq, body: lines.slice(lines.length - n).join('\n') + '\n' });
+        len = l2;
+        if (n < lines.length) break;      // この遊びの古い行を削った＝それより古い遊びはもう入らない
       }
-      if (!n) return;
-      const s = JSON.stringify({ sid, ts, seq, body: lines.slice(lines.length - n).join('\n') + '\n' });
+      if (!keep.length) return;
+      const s = JSON.stringify(keep);
       if (s.length > max) return;
       this.storage.setItem(PENDING_KEY, s);
     } catch (e) { /* 残せなくてよい */ }
@@ -382,23 +408,38 @@ export class PlayLog {
   _resendPending() {
     try {
       if (!this.storage || !this.send) return;
-      const raw = this.storage.getItem(PENDING_KEY);
-      if (!raw) return;
+      const list = this._readPending();
       this.storage.removeItem(PENDING_KEY);
-      const o = JSON.parse(raw);
-      if (!o || typeof o.body !== 'string' || !o.sid || !o.ts) return;
-      Promise.resolve(this.send(o.sid, o.ts, (o.seq || 0) + 1, o.body, false)).catch(() => {});
+      // 2026-12-04（Sol の監査）：送り残しの列（orphans）へ入れて、ほかの送り残しと同じく失敗したら間隔を空けて送り直す。
+      //   前は 1 回だけ送り、保存はその前に消していたので、起動したときにつながらないだけで消えた
+      for (const o of list) {
+        const lines = o.body.split('\n'); if (lines.length && lines[lines.length - 1] === '') lines.pop();
+        if (!lines.length) continue;
+        this.orphans.push({ sid: o.sid, ts: o.ts, seq: o.seq || 0, lines, failN: 0, retryAt: 0, inflight: false });
+      }
+      while (this.orphans.length > this.tune.orphanMax) { const x = this.orphans.shift(); this.dropped += x.lines.length; }
     } catch (e) { /* 送り直せなくてよい */ }
+  }
+
+  /** ページを閉じるとき：送り残しの列（前の遊び）も閉じる途中の送り方で送り、送れなければ保存する。 */
+  _closeOrphans() {
+    if (!this.send) return;
+    for (const o of this.orphans.splice(0, this.orphans.length)) {
+      if (o.inflight || !o.lines.length) continue;      // 送っている最中の分は、その結果を待てない（成功していれば二重になるので残さない）
+      const seq = ++o.seq, body = o.lines.join('\n') + '\n';
+      Promise.resolve(this.send(o.sid, o.ts, seq, body, true)).then((res) => { if (res !== 'ok' && res !== 'off') this._savePending(o.sid, o.ts, seq, body); }, () => this._savePending(o.sid, o.ts, seq, body));
+    }
   }
 
   /** この遊びを閉じる。why: restart / title / quit / ending / gameover-quit / close。 */
   end(why, data = {}) {
-    if (!this.active) return Promise.resolve();
+    if (!this.active) { if (why === 'close') this._closeOrphans(); return Promise.resolve(); }      // 2026-12-04：タイトルに戻ったあと（遊びは終わっている）にページを閉じても、前の遊びの送り残しを残す
     this.ev('end', { why, ...data, lines: this.count, dropped: this.dropped, cpuMs: r3(this.cpuMs) });
     // 判定待ちのボタン押しも確定させる
     this._tickPending(1e9);
     const p = this.flush(why === 'close');
     this.active = false;
+    if (why === 'close') this._closeOrphans();
     if (why !== 'close') this._stash();      // 送り切れなかった分（送信中・間隔待ち・1回の上限で残った分）は捨てず、元の識別子のまま送り続ける
     return p;
   }

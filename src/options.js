@@ -91,7 +91,8 @@ export function saveOptions(o, storage, stages) {
     const st = storage || localStorage;
     st.setItem(STORAGE_KEY, JSON.stringify(saved));
     // 2026-11-20：操作 A/B の控え（古い版に消されても戻せる）。2026-11-24：控えが書けなくても本体は保存できたので true（別の try）
-    try { if (o.cmd === 'tekken' || o.cmd === 'sf') st.setItem(CMD_KEY, o.cmd); } catch (e) { /* */ }
+    // 2026-12-04（Sol の監査）：控えだけ書けなかったときは、古い控えを消す（前は古い控え＝前に選んだ方が残り、古い版を通ったあとにそちらへ戻った）
+    try { if (o.cmd === 'tekken' || o.cmd === 'sf') st.setItem(CMD_KEY, o.cmd); } catch (e) { try { st.removeItem(CMD_KEY); } catch (e2) { /* */ } }
     return true;
   } catch (e) { return false; }      // 覚えられなくてよい
 }

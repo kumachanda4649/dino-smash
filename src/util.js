@@ -21,4 +21,4 @@ export function rectsOverlap(a, b) {
 }
 
 /** 版の表示（タイトルの隅）。 */
-export const VERSION = 'ver 5.2（デバッグ）';      // タイトルの右上に 24px・右寄せで描くので、3.8 と同じくらいの長さに収める（長いと左へはみ出す）
+export const VERSION = 'ver 5.3（記録と保存の直し）';      // タイトルの右上に 24px・右寄せで描くので、3.8 と同じくらいの長さに収める（長いと左へはみ出す）
