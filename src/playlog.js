@@ -225,7 +225,8 @@ export class PlayLog {
 
   _onMove(t, d) {
     const info = this.moveInfo && this.moveInfo[d.id];
-    for (const p of this.pend) {
+    for (let j = this.pend.length - 1; j >= 0; j--) {      // 2026-12-04（Sol の監査）：新しい押下から当てる（技を出せない間に押した古い押下に、後のコマンドの成功を付けない）
+      const p = this.pend[j];
       if (p.res || t - p.t > this.tune.cmdWait + 0.2) continue;
       if (info && info.btns.length && !info.btns.includes(p.btn)) continue;
       if (info && !info.btns.length) continue;
