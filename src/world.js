@@ -38,6 +38,7 @@ export const DIVE_OVER = { on: true, feetGap: 0.02 };      // 版3.5：feetGap�
 // 版3.5：咆哮の円盤の大きさの補正。中心を体の真ん中から口（前へ約80px）に移したので、前への届きが伸びて後ろが縮む。左右の届きの平均が前の版（箱）と同じになるよう円を少し小さくする（実測：前の版 335・円盤 k=1 で平均 355）
 export const ROAR_DISK = { k: 0.88 };
 export const GRUNT_FIX = { on: true };      // 2026-11-14：足場の上の主人公を待つ間に雑魚の構えを解く（false で旧＝検査の陰性対照）
+export const BITE_NUM_FIX = { on: true };      // 2026-12-05：かじりの数字を実際に減った分にする（false で旧＝検査の陰性対照）
 export const BOSS_FIX = { on: true };      // 2026-11-14：怒りで切った技の速さ・くわえ中に力尽きたときのつかみ・CLEAR! 後の被弾の直し（false で旧＝検査の陰性対照）
 export const WEAK_ON = { on: true, scaled: false };      // 2026-11-02：部位別ダメージのつまみ（false で全部位 1 倍＝旧挙動。陰性対照・難易度の前後比べ用）。scaled＝接点からマスまでの上限を絵の倍率に合わせる（2026-11-14 の候補の直し）。
 //   2026-11-15：既定は false（11-02 の作り＝「体のマスから離れた接点は部位を決めない」の 24px 固定）に戻した。部位の線引きは Nao の判断待ちで、この上限もその中に入るため（見張り役の決まり：判断待ちを決めない・前の作業を戻さない）。
@@ -4273,7 +4274,8 @@ export class World {
         const d = Math.max(1, Math.round(g.tickDmg * this.diff.enemyDmg * (e.move.def.grab && e.move.def.grab.rage && e.rage ? e.rage.dmg : 1)));
         const d0 = p.hp; p.hp = Math.max(1, p.hp - d); p.flash = 0.1;      // かじられるだけでは倒れない（倒れるのは叩きつけ）
         if (this.logHook) this.lg('hurt', { by: e.type, mv: e.move.name, dmg: d0 - p.hp, hp: Math.round(p.hp), res: 'hit' });      // 版2.8：かじりのダメージも記録に残す（前は漏れていた）
-        this.popup(p.x, p.y - p.bh - 10, String(d), { size: 18, color: '#ff9a8a', num: d });
+        const shown = BITE_NUM_FIX.on ? d0 - p.hp : d;      // 版5.5：数字は実際に減った分（HP 1 で踏みとどまっているときに大きな数字を出さない）
+        if (shown > 0) this.popup(p.x, p.y - p.bh - 10, String(shown), { size: 18, color: '#ff9a8a', num: shown });
         this.sfx('bossBite', 0.5, 1.2); this.shakeAdd(4);
       }
     }
