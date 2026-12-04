@@ -7,6 +7,8 @@ import { levelGain } from './options.js';
 import { tn, TUNE } from './tune.js';
 
 /** 2026-11-15：効果音の読み込みのやり直し。on=false で直す前（1 回きり・やり直しなし＝検査の陰性対照）。wait＝やり直しの間（ミリ秒×回目）・again＝鳴らそうとしたときに読み直すまでの間 */
+/** 2026-12-05：resume＝止まっている（suspended）だけでなく、iPhone の電話・画面ロックのあとの interrupted でも再開する／bgmZero＝曲の読み込み中に BGM の音量を 0 にしたら、読み終わっても鳴らさない（false で旧＝検査の陰性対照） */
+export const AUDIO_FIX = { resume: true, bgmZero: true };
 export const SE_FIX = { on: true, wait: 400, again: 10000 };
 /** 2026-11-15：デコードした曲（Web Audio で鳴らすループ表の曲）を持つ数。0 で直す前（全部持ち続ける＝検査の陰性対照）。2＝いまの曲と直前の曲（同じワールドの面どうし・ボス戦のあと戻るときは読み直さない） */
 export const BGM_CACHE = { max: 2 };
@@ -118,6 +120,7 @@ export class AudioSys {
     } else if (this.bgmSrc) {
       if (this.bgmGain === 0) this._stopBgm(); else this._applyBgmNode();
     } else if (this.bgmGain > 0 && this.wantBgm && this.unlocked) this._playBgm(this.wantBgm);
+    else if (this.bgmGain === 0 && AUDIO_FIX.bgmZero) this.bgmToken++;      // 読み込み中の曲を取り消す（0 から上げたら、上の行で読み直す）
   }
 
   init() {
@@ -132,7 +135,7 @@ export class AudioSys {
       this.master.connect(this.out.bus);
     } catch (e) { this.ctx = null; return; }
     // 2026-11-14：読み込み中（ctx を作る前）に最初の操作があったときは、作ったその場で再開する（前は unlock が先に済み、あとで作った ctx が止まったままだった）
-    if (this.unlocked && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    if (this.unlocked && this._needResume()) this.ctx.resume().catch(() => {});
     this.extReady = this._pickExt();
     for (const [name, file] of Object.entries(SE)) this._load(name, file);
     this.loopsReady = this._loadLoops();
@@ -202,12 +205,13 @@ export class AudioSys {
     this._load(name, SE[name], 1);
   }
 
+  _needResume() { const s = this.ctx && this.ctx.state; return AUDIO_FIX.resume ? (!!s && s !== 'running' && s !== 'closed') : s === 'suspended'; }
   /** 最初のキー入力・クリックで呼ぶ（ブラウザの自動再生制限の解除）。 */
   //   2026-11-14：一度きりにしない。止まっていればそのつど再開し、ブラウザに断られた曲（パッドだけで始めた・最初の操作が早すぎた）の再生をやり直す
   unlock() {
     const first = !this.unlocked;
     this.unlocked = true;
-    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    if (this.ctx && this._needResume()) this.ctx.resume().catch(() => {});
     if (first) { if (this.wantBgm) this._playBgm(this.wantBgm); return; }
     if (this.bgmEl && this.bgmBlocked && !this.muted && this.bgmGain > 0) this._tryPlayEl(this.bgmEl);
   }
