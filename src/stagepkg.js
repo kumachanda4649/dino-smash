@@ -24,7 +24,7 @@ import { GRID, KINDS, RISE_MAX, CAM_FEET, SCREEN_W, stageKey } from './layout.js
 
 export const PKG_VERSION = 1;
 /** 2026-11-15：keepFinal＝公式の最後の面を置き換えるとき final の印を引き継ぐ（false で直す前＝検査の陰性対照） */
-export const PKG_FIX = { keepFinal: true };
+export const PKG_FIX = { keepFinal: true, safeClean: true, lavaWater: true, platMap: true, finalFromOrig: true };      // 2026-12-05：safeClean＝検査の途中の例外で他の面まで読み飛ばさない／lavaWater＝マグマと水を両方置いて水を捨てたら水の敵も捨てる／platMap＝不正な足場を捨てたとき出発・敵の足場の番号を詰め直す／finalFromOrig＝同じ面を 2 つで置き換えたとき最後の面の印は元の面から（false で旧＝検査の陰性対照）
 export const PKG_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 export const KEY_RE2 = /^([1-9]-[1-9]|S[1-9])$/;
 export const MAX_PKG_BYTES = 128 * 1024;
@@ -175,7 +175,7 @@ function cleanBg(bg) {
   return out;
 }
 
-function cleanEnemy(e, nPlat, warnings, where) {
+function cleanEnemy(e, nPlat, warnings, where, remap = (i) => i) {
   if (!e || typeof e !== 'object') return null;
   if (typeof e.type !== 'string' || !own(DINOS, e.type) || e.type === PLAYER) { warnings.push(`${where}: 敵の種類「${e && e.type}」が不明（捨てました）`); return null; }
   if (!['left', 'right', 'top'].includes(e.from)) { warnings.push(`${where}: 出る側「${e.from}」が不正（捨てました）`); return null; }
@@ -185,20 +185,21 @@ function cleanEnemy(e, nPlat, warnings, where) {
   if (e.delay === undefined) delete out.delay;
   if (num(e.x)) out.x = clampN(Math.round(e.x), 0, SCREEN_W);
   if (e.plat !== undefined && e.plat !== null) {
-    if (Number.isInteger(e.plat) && e.plat >= 0 && e.plat < nPlat) out.plat = e.plat;
+    const ep = remap(e.plat);
+    if (Number.isInteger(ep) && ep >= 0 && ep < nPlat) out.plat = ep;
     else warnings.push(`${where}: 降りる足場 ${e.plat} が無い（地上に降ります）`);
   }
   return out;
 }
 
-function cleanWave(w, nPlat, warnings, wi) {
+function cleanWave(w, nPlat, warnings, wi, remap = (i) => i) {
   if (!w || typeof w !== 'object' || !Array.isArray(w.enemies)) return null;
   const out = { delay: num(w.delay) ? clampN(Math.round(w.delay * 100) / 100, 0, 60) : 1 };
   if (num(w.until) && w.until > 0) out.until = clampN(Math.round(w.until), 0, 24);
   if (w.swarm === true) out.swarm = true;
   out.enemies = [];
   for (const e of w.enemies.slice(0, LIMITS.enemiesPerWave)) {
-    const c = cleanEnemy(e, nPlat, warnings, `波${wi + 1}`);
+    const c = cleanEnemy(e, nPlat, warnings, `波${wi + 1}`, remap);
     if (c) out.enemies.push(c);
   }
   if (w.enemies.length > LIMITS.enemiesPerWave) warnings.push(`波${wi + 1}: 敵が多すぎる（上限 ${LIMITS.enemiesPerWave}）。あふれた分は捨てました`);
@@ -211,7 +212,12 @@ function cleanWave(w, nPlat, warnings, wi) {
  */
 //   2026-11-15：strict＝保存するとき（受け口 package_server・エディタの保存）。保存のときだけ断る決まり（id「index」・水の敵だけの面で「水の敵がいる」を外す）は、
 //   読み込み（loadPackages）では注意にとどめる＝前の版で保存した面が、黙って消えて自作の面の並びがずれないように
-export function cleanPackage(raw, { strict = false } = {}) {
+/** 2026-12-05：検査の途中で例外が出ても（JSON の {"toString":1} を文の中へ埋めるなど）、{ error } を返して他の面の読み込みを止めない。 */
+export function cleanPackage(raw, opt = {}) {
+  if (!PKG_FIX.safeClean) return cleanPackageRaw(raw, opt);
+  try { return cleanPackageRaw(raw, opt); } catch (e) { return { error: '形が不正（読めない値がある）' }; }
+}
+function cleanPackageRaw(raw, { strict = false } = {}) {
   const warnings = [];
   let r = raw;
   if (typeof raw === 'string') { try { r = JSON.parse(raw); } catch (e) { return { error: 'JSON として読めない' }; } }
@@ -244,24 +250,28 @@ export function cleanPackage(raw, { strict = false } = {}) {
 
   // 足場
   st.platforms = [];
+  const pmap = [];      // 2026-12-05：元の足場の番号 → 捨てたあとの番号（-1＝捨てた）
   for (const p of Array.isArray(s.platforms) ? s.platforms.slice(0, LIMITS.platforms) : []) {
-    if (!p || !num(p.x) || !num(p.y) || !num(p.w)) { warnings.push('足場の形が不正（捨てました）'); continue; }
+    if (!p || !num(p.x) || !num(p.y) || !num(p.w)) { warnings.push('足場の形が不正（捨てました）'); pmap.push(-1); continue; }
+    pmap.push(st.platforms.length);
     const q = { x: clampN(Math.round(p.x), 0, SCREEN_W - GRID.w), y: clampN(Math.round(p.y), -600, 1500), w: clampN(Math.round(p.w), GRID.w, 480) };
     if (KINDS.includes(p.kind) && p.kind !== 'normal') q.kind = p.kind;
     st.platforms.push(q);
   }
   if (Array.isArray(s.platforms) && s.platforms.length > LIMITS.platforms) warnings.push(`足場が多すぎる（上限 ${LIMITS.platforms}）`);
   const nPlat = st.platforms.length;
+  const remap = (i) => (PKG_FIX.platMap ? (Number.isInteger(i) && i >= 0 && i < pmap.length && pmap[i] >= 0 ? pmap[i] : -1) : i);
   if (s.start && typeof s.start === 'object') {
     st.start = { x: num(s.start.x) ? clampN(Math.round(s.start.x), 40, SCREEN_W - 40) : 150 };
-    if (Number.isInteger(s.start.plat) && s.start.plat >= 0 && s.start.plat < nPlat) st.start.plat = s.start.plat;
+    const sp = remap(s.start.plat);
+    if (Number.isInteger(sp) && sp >= 0 && sp < nPlat) st.start.plat = sp;
     else if (s.start.plat !== undefined && s.start.plat !== null) warnings.push('主人公の出発の足場が無い（地面から始めます）');
     if (s.start.carry === true) st.start.carry = true;      // 前の面（海）の深さを引き継ぐ（水のある面だけ意味がある）
   }
   // 波
   st.waves = [];
   const rw = Array.isArray(s.waves) ? s.waves : [];
-  rw.slice(0, LIMITS.waves).forEach((w, i) => { const c = cleanWave(w, nPlat, warnings, i); if (c) st.waves.push(c); else warnings.push(`波${i + 1}: 敵が1体も無い／形が不正（捨てました）`); });
+  rw.slice(0, LIMITS.waves).forEach((w, i) => { const c = cleanWave(w, nPlat, warnings, i, remap); if (c) st.waves.push(c); else warnings.push(`波${i + 1}: 敵が1体も無い／形が不正（捨てました）`); });
   if (rw.length > LIMITS.waves) warnings.push(`波が多すぎる（上限 ${LIMITS.waves}）`);
   if (!st.waves.length) return { error: '敵の波が1つも無い' };
   // ギミック（1種類につき1つ）
@@ -272,7 +282,7 @@ export function cleanPackage(raw, { strict = false } = {}) {
     if (seen.has(c.type)) { warnings.push(`ギミック「${c.type}」が重複（あとのを捨てました）`); continue; }
     seen.add(c.type); gs.push(c);
   }
-  if (seen.has('lava') && seen.has('water')) { warnings.push('マグマと水は同じ面に置けません（水を捨てました）'); const i = gs.findIndex((g) => g.type === 'water'); gs.splice(i, 1); }
+  if (seen.has('lava') && seen.has('water')) { warnings.push('マグマと水は同じ面に置けません（水を捨てました）'); const i = gs.findIndex((g) => g.type === 'water'); gs.splice(i, 1); if (PKG_FIX.lavaWater) seen.delete('water'); }
   st.gimmicks = gs;
   if (!seen.has('water')) {      // 水のない面に水の敵を置いても、泳げず（位置が NaN になり）動かない・倒せない＝クリアできない面になる。水の敵は捨てる（2026-10-25 の変異 fuzz で見つかった）
     let dropped = 0;
@@ -409,7 +419,7 @@ export function applyPackages(stages, pkgs, areas = null) {
   for (const pkg of list.filter((p) => p.replaces)) {
     const i = out.findIndex((s) => !s.user && stageKey(s) === pkg.replaces);
     if (i < 0) { errors.push(`${pkg.id}: 置き換える面「${pkg.replaces}」が無い`); continue; }
-    try { out[i] = stageFromPackage(pkg, out[i]); applied.push(pkg.id); } catch (e) { errors.push(`${pkg.id}: ${e.message}`); }
+    try { out[i] = stageFromPackage(pkg, PKG_FIX.finalFromOrig ? stages[i] : out[i]); applied.push(pkg.id); } catch (e) { errors.push(`${pkg.id}: ${e.message}`); }      // 2026-12-05：元の面から作る（前は先に当てた置き換えの面から作り、先のパッケージの最後の面の印が残った）
   }
   // 2026-11-14：最初に保存した時刻（createdAt）の順。前は savedAt（保存のたびに今の時刻になる）の順で、U-1 を直して保存すると最後へ回り、最後の面の印（クリアでタイトルへ）も付け替わった
   const made = (p) => p.meta.createdAt || p.meta.savedAt || '';
