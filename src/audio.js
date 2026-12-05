@@ -8,7 +8,7 @@ import { tn, TUNE } from './tune.js';
 
 /** 2026-11-15：効果音の読み込みのやり直し。on=false で直す前（1 回きり・やり直しなし＝検査の陰性対照）。wait＝やり直しの間（ミリ秒×回目）・again＝鳴らそうとしたときに読み直すまでの間 */
 /** 2026-12-05：resume＝止まっている（suspended）だけでなく、iPhone の電話・画面ロックのあとの interrupted でも再開する／bgmZero＝曲の読み込み中に BGM の音量を 0 にしたら、読み終わっても鳴らさない（false で旧＝検査の陰性対照） */
-export const AUDIO_FIX = { resume: true, bgmZero: true };
+export const AUDIO_FIX = { resume: true, bgmZero: true, extWait: true, dedupe: true };
 export const SE_FIX = { on: true, wait: 400, again: 10000 };
 /** 2026-11-15：デコードした曲（Web Audio で鳴らすループ表の曲）を持つ数。0 で直す前（全部持ち続ける＝検査の陰性対照）。2＝いまの曲と直前の曲（同じワールドの面どうし・ボス戦のあと戻るときは読み直さない） */
 export const BGM_CACHE = { max: 2 };
@@ -258,7 +258,8 @@ export class AudioSys {
     if (this.ctx && this.loopsReady) {                 // 版3.5：ループ表にある曲は Web Audio で（表の読み込みを待ってから決める）
       const token = ++this.bgmToken;
       this.bgmName = name;
-      this.loopsReady.then(() => {
+      //   2026-12-05（Sol の監査）：拡張子の判定（extReady）も待つ。前はループ表が先に届くと、表に無い曲を ogg のまま HTMLAudio で作り、ogg を鳴らせない端末で曲が出なかった
+      (AUDIO_FIX.extWait ? Promise.all([this.loopsReady, this.extReady]) : this.loopsReady).then(() => {
         if (token !== this.bgmToken || this.wantBgm !== name) return;
         const spec = this.loops && this.loops[file];
         if (spec) this._playLoopBgm(name, file, spec, token); else this._playHtmlBgm(name, file);
@@ -272,15 +273,25 @@ export class AudioSys {
     try {
       let buf = this.bgmBufs[file];
       if (!buf) {
-        await this.extReady;
-        const res = await fetch(`${this.base}assets/audio/bgm/${file}.${this.ext}`);
-        if (!res.ok) throw new Error(res.status);
-        const arr = await res.arrayBuffer();
-        buf = await new Promise((ok, ng) => this.ctx.decodeAudioData(arr, ok, ng));
-        this.bgmBufs[file] = buf;
+        //   2026-12-05（Sol の監査）：同じ曲を読み込み中にもう一度頼まれたら、同じ読み込みを待つ（前は 2 本目の取得・デコードを並べて始めた）
+        if (!this.bgmDecoding) this.bgmDecoding = {};
+        let pr = AUDIO_FIX.dedupe ? this.bgmDecoding[file] : null;
+        if (!pr) {
+          pr = (async () => {
+            await this.extReady;
+            const res = await fetch(`${this.base}assets/audio/bgm/${file}.${this.ext}`);
+            if (!res.ok) throw new Error(res.status);
+            const arr = await res.arrayBuffer();
+            return new Promise((ok, ng) => this.ctx.decodeAudioData(arr, ok, ng));
+          })();
+          if (AUDIO_FIX.dedupe) { this.bgmDecoding[file] = pr; pr.then(() => {}, () => {}).then(() => { if (this.bgmDecoding[file] === pr) delete this.bgmDecoding[file]; }); }
+        }
+        buf = await pr;
       }
-      this._trimBgmBufs(file);
-      if (token !== this.bgmToken || this.wantBgm !== name || this.bgmGain === 0) return;
+      const stale = token !== this.bgmToken || this.wantBgm !== name || this.bgmGain === 0;
+      //   2026-12-05（Sol の監査）：もう要らなくなった曲（遅れて読み終わった前の曲）は手元に持たない。前は持つ順の先頭に入り、いま鳴らす曲の分を押し出した
+      if (!(stale && AUDIO_FIX.dedupe)) { this.bgmBufs[file] = buf; this._trimBgmBufs(file); }
+      if (stale) return;
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
