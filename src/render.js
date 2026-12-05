@@ -129,9 +129,10 @@ function skyOf(c) {
   return r;
 }
 const CLOUDS = [[120, 0.12, 260, 38], [470, 0.30, 340, 46], [880, 0.20, 300, 40], [1120, 0.45, 230, 32], [260, 0.58, 320, 42], [700, 0.66, 280, 36], [980, 0.82, 260, 34]];
-function drawSkyClouds(ctx, top, camY) {
+function drawSkyClouds(ctx, top, camY, offsetX = 0) {
   // top＝絵の上端の画面 y（これより上を空として描く）。雲は世界より遅れて動く（視差）
   ctx.save();
+  if (offsetX) ctx.translate(offsetX, 0);      // 2026-12-05（Sol の監査）：面の切り替えで背景を横へ滑らせるとき、雲も一緒に動かす（前は x=0 に残った）
   ctx.beginPath(); ctx.rect(0, 0, W, Math.max(0, top)); ctx.clip();
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   const par = -camY * 0.5;
@@ -152,7 +153,7 @@ export function drawBackground(ctx, assets, stage, offsetX = 0, camY = 0) {
   if (y > -BG_FADE) {      // 絵の上端が見えている：その上は延ばした空。上端はなめらかに溶かす
     const sky = skyOf(c);
     ctx.drawImage(sky.ext, 0, 0, W, SKY_EXT_H, offsetX, y - SKY_EXT_H, W, SKY_EXT_H);
-    if (y > 0 && sky.lum > 150) drawSkyClouds(ctx, y, camY);
+    if (y > 0 && sky.lum > 150) drawSkyClouds(ctx, y, camY, offsetX);
     ctx.drawImage(sky.ext, 0, SKY_EXT_H - BG_FADE - 6, W, BG_FADE + 6, offsetX, y - 6, W, BG_FADE + 6);      // 溶かす帯の下地（延ばした空の下端）
     ctx.drawImage(sky.faded, 0, 0, 1000, 740, offsetX, y, W, BG_H);
     return;

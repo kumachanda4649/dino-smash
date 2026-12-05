@@ -446,9 +446,11 @@ export function drawSeaCliffs(ctx, world, time) {
     ctx.restore();
   }
   // 水の中は少し暗く・水際に白いあわ
+  //   2026-12-05（Sol の監査）：断崖を外した側には、壁ぎわの暗さとあわを描かない（前は壁が無いのに、端に暗い帯とあわが出た）
+  const hasL = !(cs && cs.left === false), hasR = !(cs && cs.right === false);
   const dep = ctx.createLinearGradient(0, wy, 0, wy + 400); dep.addColorStop(0, 'rgba(10,40,80,0.15)'); dep.addColorStop(1, 'rgba(2,12,30,0.55)');
-  ctx.fillStyle = dep; ctx.fillRect(0, Math.max(wy, y0), cw - 10, y1 - Math.max(wy, y0)); ctx.fillRect(W - cw + 10, Math.max(wy, y0), cw - 10, y1 - Math.max(wy, y0));
-  if (wy > y0 && wy < y1) { ctx.fillStyle = 'rgba(255,255,255,0.55)'; for (const bx of [cw - 14, W - cw + 14]) { ctx.beginPath(); ctx.ellipse(bx, wy + 3 + Math.sin(time * 2 + bx) * 1.5, 16, 4, 0, 0, Math.PI * 2); ctx.fill(); } }
+  ctx.fillStyle = dep; if (hasL) ctx.fillRect(0, Math.max(wy, y0), cw - 10, y1 - Math.max(wy, y0)); if (hasR) ctx.fillRect(W - cw + 10, Math.max(wy, y0), cw - 10, y1 - Math.max(wy, y0));
+  if (wy > y0 && wy < y1) { ctx.fillStyle = 'rgba(255,255,255,0.55)'; for (const bx of [...(hasL ? [cw - 14] : []), ...(hasR ? [W - cw + 14] : [])]) { ctx.beginPath(); ctx.ellipse(bx, wy + 3 + Math.sin(time * 2 + bx) * 1.5, 16, 4, 0, 0, Math.PI * 2); ctx.fill(); } }
   // 右の洞窟（出口）：絵があれば岩壁は背景側（drawCaveRock）で描いてあるので、ここは面を片づけたあとに光る矢印だけ。絵が無ければ従来の暗い穴
   const cr = caveRect(world);
   const ty0 = cr ? cr.hy - 115 : wy + 120, th0 = 230;
